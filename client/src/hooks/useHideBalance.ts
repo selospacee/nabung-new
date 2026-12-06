@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 
 export const HIDE_BALANCE_KEY = 'nabung.hideBalance'
+/** Event window agar semua instance hook (Dashboard, Reports) ikut berubah bersamaan. */
+const HIDE_BALANCE_EVENT = 'nabung:hide-balance'
 const MASK = '••••••'
 
 /** Ganti nominal yang terformat dengan placeholder bila tersamar. */
@@ -29,10 +31,17 @@ export function writeHideBalance(hidden: boolean): void {
 export function useHideBalance(): { hidden: boolean; toggle: () => void } {
   const [hidden, setHidden] = useState<boolean>(readHideBalance)
 
+  // Sinkron antar-instance: toggle di satu tempat langsung memperbarui semua yang tampil.
+  useEffect(() => {
+    const onChange = (e: Event) => setHidden((e as CustomEvent<boolean>).detail)
+    window.addEventListener(HIDE_BALANCE_EVENT, onChange)
+    return () => window.removeEventListener(HIDE_BALANCE_EVENT, onChange)
+  }, [])
+
   const toggle = () => {
     const next = !hidden
-    setHidden(next)
     writeHideBalance(next)
+    window.dispatchEvent(new CustomEvent<boolean>(HIDE_BALANCE_EVENT, { detail: next }))
   }
 
   return { hidden, toggle }

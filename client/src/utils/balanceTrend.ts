@@ -1,18 +1,33 @@
 import type { Transaction } from '../types'
 
-export interface BalancePoint {
-  /** Label bulan 'YYYY-MM', sama dengan computeMonthlyTrend */
-  month: string
-  /** Total saldo semua akun di akhir bulan, dalam cents */
+export interface DailyBalancePoint {
+  /** Tanggal kalender 'YYYY-MM-DD' */
+  date: string
+  /** Total saldo semua akun di akhir hari tersebut, dalam cents */
   balance: number
 }
 
-function ymOf(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+/** Batas jumlah titik; rentang lebih panjang dipotong ke N hari terakhir. */
+export const MAX_DAILY_POINTS = 366
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** 'YYYY-MM-DD' (atau ISO berwaktu, dipotong 10 karakter) -> epoch ms tengah malam UTC. */
+function isoToUtcDay(iso: string): number {
+  const [y, m, d] = iso.slice(0, 10).split('-').map(Number)
+  return Date.UTC(y, m - 1, d)
+}
+
+function utcDayToIso(ms: number): string {
+  const d = new Date(ms)
+  const y = String(d.getUTCFullYear()).padStart(4, '0')
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(d.getUTCDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
 }
 
 /**
- * Saldo total dari waktu ke waktu untuk `months` bulan terakhir.
+ * Saldo total per hari kalender dari `startDate` sampai `endDate` (inklusif).
  *
  * Aturan saldo mengikuti useAccountBalances + totalBalance di Dashboard:
  * - saldo awal tiap akun 0 (tidak ada field initialBalance)
@@ -20,48 +35,47 @@ function ymOf(d: Date): string {
  * - transaksi terhapus (deletedAt) diabaikan
  * - hanya transaksi di akun yang ada di `accountIds` (termasuk akun terhapus lunak)
  *
- * Titik terakhir mencakup seluruh transaksi (termasuk tanggal setelah bulan ini)
- * supaya sama dengan Total Balance yang tampil di kartu.
+ * Saldo hari D = semua delta sebelum `startDate` + delta sampai akhir hari D.
+ * Bila `endDate` tidak sebelum tanggal transaksi terakhir, titik terakhir sama
+ * dengan Total Balance yang tampil di kartu.
  */
-export function computeBalanceTrend(
+export function computeDailyBalance(
   transactions: Transaction[],
   accountIds: readonly string[],
-  months: number,
-  now: Date,
-): BalancePoint[] {
-  if (months <= 0) return []
+  startDate: string,
+  endDate: string,
+): DailyBalancePoint[] {
+  let startMs = isoToUtcDay(startDate)
+  const endMs = isoToUtcDay(endDate)
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) return []
+
+  const maxSpanMs = (MAX_DAILY_POINTS - 1) * DAY_MS
+  if (endMs - startMs > maxSpanMs) startMs = endMs - maxSpanMs
+
+  const startIso = utcDayToIso(startMs)
+  const endIso = utcDayToIso(endMs)
 
   const ids = new Set(accountIds)
   const deltas = transactions
     .filter(t => !t.deletedAt && ids.has(t.accountId) && (t.type === 'income' || t.type === 'expense'))
-    .map(t => ({ date: t.date, delta: t.type === 'income' ? t.amount : -t.amount }))
+    .map(t => ({ day: t.date.slice(0, 10), delta: t.type === 'income' ? t.amount : -t.amount }))
 
-  const yms: string[] = []
-  for (let i = months - 1; i >= 0; i--) {
-    yms.push(ymOf(new Date(now.getFullYear(), now.getMonth() - i, 1)))
-  }
-
-  // Saldo awal jendela = semua transaksi sebelum bulan pertama
-  const firstStart = `${yms[0]}-01`
+  // Saldo awal = semua delta sebelum hari pertama rentang
   let running = 0
+  const perDay = new Map<string, number>()
   for (const x of deltas) {
-    if (x.date < firstStart) running += x.delta
+    if (x.day < startIso) {
+      running += x.delta
+    } else if (x.day <= endIso) {
+      perDay.set(x.day, (perDay.get(x.day) ?? 0) + x.delta)
+    }
   }
 
-  const points: BalancePoint[] = yms.map(ym => {
-    const prefix = ym + '-'
-    for (const x of deltas) {
-      if (x.date.startsWith(prefix)) running += x.delta
-    }
-    return { month: ym, balance: running }
-  })
-
-  // Titik terakhir = saldo sekarang: tambahkan transaksi setelah akhir bulan terakhir
-  const nextStart = `${ymOf(new Date(now.getFullYear(), now.getMonth() + 1, 1))}-01`
-  const future = deltas
-    .filter(x => x.date >= nextStart)
-    .reduce((sum, x) => sum + x.delta, 0)
-  points[points.length - 1].balance += future
-
+  const points: DailyBalancePoint[] = []
+  for (let ms = startMs; ms <= endMs; ms += DAY_MS) {
+    const day = utcDayToIso(ms)
+    running += perDay.get(day) ?? 0
+    points.push({ date: day, balance: running })
+  }
   return points
 }

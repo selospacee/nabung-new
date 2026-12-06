@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { MapContainer, TileLayer, CircleMarker, Popup, useMap } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
 import { formatCurrency } from '../utils/currency'
+import { maskAmount } from '../hooks/useHideBalance'
 import type { LatLngExpression } from 'leaflet'
 
 interface LocatedTxn {
@@ -19,6 +20,8 @@ interface TxnMapProps {
   bounds: { minLat: number; maxLat: number; minLng: number; maxLng: number }
   mapProvider: 'openstreetmap' | 'google'
   currency: string
+  /** Samarkan nominal di popup */
+  hidden: boolean
 }
 
 // Fit the map to the transaction bounds when the data set changes
@@ -38,7 +41,7 @@ function FitBounds({ bounds }: { bounds: TxnMapProps['bounds'] }) {
 
 // Real interactive map (pan/zoom) with transaction pins placed in map
 // coordinates — pins stay anchored to their location when the map moves.
-export function TxnMap({ locatedTxns, bounds, mapProvider, currency }: TxnMapProps) {
+export function TxnMap({ locatedTxns, bounds, mapProvider, currency, hidden }: TxnMapProps) {
   const points = locatedTxns.filter(
     (tx): tx is LocatedTxn & { latitude: number; longitude: number } =>
       tx.latitude !== null && tx.longitude !== null
@@ -82,7 +85,7 @@ export function TxnMap({ locatedTxns, bounds, mapProvider, currency }: TxnMapPro
           <Popup>
             <div className="text-sm">
               <p className="font-medium">{tx.description || 'Transaction'}</p>
-              <p className="font-mono">{formatCurrency(tx.amount, currency)}</p>
+              <p className="font-mono">{maskAmount(formatCurrency(tx.amount, currency), hidden)}</p>
               <p className="text-muted-foreground">{tx.date}</p>
               {tx.location && <p className="text-muted-foreground mt-1">{tx.location}</p>}
             </div>
