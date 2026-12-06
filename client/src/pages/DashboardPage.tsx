@@ -1,8 +1,9 @@
 import { useMemo, useState, useEffect } from 'react'
 import { useSupabaseAuth } from '../auth/SupabaseAuthContext'
-import { useCurrentUser, useTransactions, useAccounts, useCategories, useAccountsWithDeleted, useCategoriesWithDeleted, useDefaultAccount, useAccountBalances, computeMonthlyStats, computeMonthlyTrend } from '../db/hooks'
+import { useCurrentUser, useTransactions, useAccounts, useCategories, useAccountsWithDeleted, useCategoriesWithDeleted, useDefaultAccount, useAccountBalances, computeMonthlyStats } from '../db/hooks'
 import { refLabel } from '../db/refs'
 import { useIncomeCategories, useExpenseCategories } from '../db/hooks'
+import { computeBalanceTrend } from '../utils/balanceTrend'
 import { syncUserDataFromSupabase } from '../db/sync'
 import { cn, Card, CardHeader, CardTitle, CardContent, Button, Badge, Progress, EmptyState, Skeleton } from '../components/ui'
 import { formatCurrency, centsToDisplay } from '../utils/currency'
@@ -12,7 +13,7 @@ import {
   TrendingUp, TrendingDown, Wallet, Plus, ArrowRightLeft,
   BarChart3, PieChart, Calendar,
 } from 'lucide-react'
-import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart as RePieChart, Pie, Cell } from 'recharts'
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart as RePieChart, Pie, Cell } from 'recharts'
 import { useNavigate } from 'react-router-dom'
 import { ReportsSection } from './ReportsPage'
 
@@ -67,10 +68,11 @@ export function DashboardPage() {
     return computeMonthlyStats(transactions, selectedMonth)
   }, [transactions, selectedMonth])
 
-  const trend = useMemo(() => {
-    if (!allTransactions) return []
-    return computeMonthlyTrend(allTransactions, 6)
-  }, [allTransactions])
+  // Saldo total akhir tiap bulan (6 bulan terakhir); akun yang sama dengan Total Balance.
+  const balanceTrend = useMemo(() => {
+    if (!allTransactions || !accountsAll) return []
+    return computeBalanceTrend(allTransactions, accountsAll.map((a: { id: string }) => a.id), 6, new Date())
+  }, [allTransactions, accountsAll])
 
   const categoryData = useMemo(() => {
     if (!stats || !categoriesAll) return []
@@ -211,17 +213,17 @@ export function DashboardPage() {
 
       {/* Charts row */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Income vs Expense bar chart */}
+        {/* Balance over time (saldo total akhir bulan) */}
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Income vs Expense</CardTitle>
+            <CardTitle className="text-base">Balance Over Time</CardTitle>
             <p className="text-xs text-muted-foreground mt-1">Last 6 months</p>
           </CardHeader>
           <CardContent>
-            {trend.length > 0 ? (
+            {balanceTrend.length > 0 ? (
               <div className="h-[240px]">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={trend} barGap={4}>
+                  <LineChart data={balanceTrend}>
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
                     <XAxis
                       dataKey="month"
@@ -244,12 +246,17 @@ export function DashboardPage() {
                         borderRadius: '8px',
                         fontSize: '12px',
                       }}
-                      // @ts-expect-error - recharts Formatter type is too restrictive
-                      formatter={(value: number | string | undefined) => [value ? formatCurrency(typeof value === 'number' ? value : parseFloat(value as string), currency) : '-', '']}
+                      formatter={value => [formatCurrency(Number(value), currency), 'Balance']}
                     />
-                    <Bar dataKey="income" fill="var(--color-income)" radius={[4, 4, 0, 0]} name="Income" />
-                    <Bar dataKey="expense" fill="var(--color-expense)" radius={[4, 4, 0, 0]} name="Expense" />
-                  </BarChart>
+                    <Line
+                      type="monotone"
+                      dataKey="balance"
+                      stroke="var(--color-primary)"
+                      strokeWidth={2}
+                      dot={false}
+                      name="Balance"
+                    />
+                  </LineChart>
                 </ResponsiveContainer>
               </div>
             ) : (
