@@ -3,7 +3,6 @@ import { useSupabaseAuth } from '../auth/SupabaseAuthContext'
 import { useCurrentUser, useTransactions, useAccounts, useCategories, useAccountsWithDeleted, useCategoriesWithDeleted, useDefaultAccount, useAccountBalances, computeMonthlyStats } from '../db/hooks'
 import { refLabel } from '../db/refs'
 import { useIncomeCategories, useExpenseCategories } from '../db/hooks'
-import { computeBalanceTrend } from '../utils/balanceTrend'
 import { useHideBalance, maskAmount } from '../hooks/useHideBalance'
 import { syncUserDataFromSupabase } from '../db/sync'
 import { cn, Card, CardHeader, CardTitle, CardContent, Button, Badge, Progress, EmptyState, Skeleton } from '../components/ui'
@@ -14,7 +13,7 @@ import {
   TrendingUp, TrendingDown, Wallet, Plus, ArrowRightLeft,
   BarChart3, PieChart, Calendar, Eye, EyeOff,
 } from 'lucide-react'
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart as RePieChart, Pie, Cell } from 'recharts'
+import { Tooltip, ResponsiveContainer, PieChart as RePieChart, Pie, Cell } from 'recharts'
 import { useNavigate } from 'react-router-dom'
 import { ReportsSection } from './ReportsPage'
 
@@ -67,19 +66,12 @@ export function DashboardPage() {
   const currency = user?.currency || 'IDR'
   const userId = u?.id
   const transactions = useTransactions(userId, { startDate: monthRange.start, endDate: monthRange.end })
-  const allTransactions = useTransactions(userId)
   const balances = useAccountBalances(userId)
 
   const stats = useMemo(() => {
     if (!transactions) return null
     return computeMonthlyStats(transactions, selectedMonth)
   }, [transactions, selectedMonth])
-
-  // Saldo total akhir tiap bulan (6 bulan terakhir); akun yang sama dengan Total Balance.
-  const balanceTrend = useMemo(() => {
-    if (!allTransactions || !accountsAll) return []
-    return computeBalanceTrend(allTransactions, accountsAll.map((a: { id: string }) => a.id), 6, new Date())
-  }, [allTransactions, accountsAll])
 
   const categoryData = useMemo(() => {
     if (!stats || !categoriesAll) return []
@@ -142,6 +134,21 @@ export function DashboardPage() {
 
   return (
     <div className="space-y-6">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-4">
+        <h2 className="text-xl font-semibold text-foreground">Dashboard</h2>
+        <Button
+          variant="outline"
+          size="md"
+          onClick={toggleHidden}
+          aria-label={hidden ? 'Tampilkan saldo' : 'Samarkan saldo'}
+          aria-pressed={hidden}
+        >
+          {hidden ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+          <span className="hidden sm:inline ml-2">{hidden ? 'Tampilkan saldo' : 'Samarkan saldo'}</span>
+        </Button>
+      </div>
+
       {/* Month selector */}
       <div className="flex items-center gap-4">
         <Button variant="outline" size="icon" onClick={prevMonth} disabled={isCurrentMonth}>
@@ -168,18 +175,7 @@ export function DashboardPage() {
         <Card className="min-w-0">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-sm font-medium text-muted-foreground">Total Balance</CardTitle>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={toggleHidden}
-                aria-label={hidden ? 'Tampilkan saldo' : 'Sembunyikan saldo'}
-                aria-pressed={hidden}
-                className="p-1 rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              >
-                {hidden ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-              <Wallet className="w-4 h-4 text-muted-foreground" />
-            </div>
+            <Wallet className="w-4 h-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-foreground font-mono truncate">
@@ -229,62 +225,8 @@ export function DashboardPage() {
         </Card>
       </div>
 
-      {/* Charts row */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Balance over time (saldo total akhir bulan) */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Balance Over Time</CardTitle>
-            <p className="text-xs text-muted-foreground mt-1">Last 6 months</p>
-          </CardHeader>
-          <CardContent>
-            {balanceTrend.length > 0 ? (
-              <div className="h-[240px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={balanceTrend}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
-                    <XAxis
-                      dataKey="month"
-                      tickFormatter={m => {
-                        const d = new Date(m + '-01')
-                        return d.toLocaleDateString('en', { month: 'short' })
-                      }}
-                      stroke="var(--color-muted-foreground)"
-                      fontSize={12}
-                    />
-                    <YAxis
-                      stroke="var(--color-muted-foreground)"
-                      fontSize={12}
-                      tickFormatter={v => maskAmount(formatCurrency(v, currency), hidden)}
-                    />
-                    <Tooltip
-                      contentStyle={{
-                        background: 'var(--color-card)',
-                        border: '1px solid var(--color-border)',
-                        borderRadius: '8px',
-                        fontSize: '12px',
-                      }}
-                      formatter={value => [maskAmount(formatCurrency(Number(value), currency), hidden), 'Balance']}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="balance"
-                      stroke="var(--color-primary)"
-                      strokeWidth={2}
-                      dot={false}
-                      name="Balance"
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            ) : (
-              <div className="h-[240px] flex items-center justify-center text-muted-foreground">
-                No data for this period
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
+      {/* Expense breakdown (lebar penuh) */}
+      <div className="grid grid-cols-1 gap-6">
         {/* Category donut */}
         <Card>
           <CardHeader>
