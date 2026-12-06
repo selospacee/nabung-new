@@ -4,6 +4,7 @@ import { useCurrentUser, useTransactions, useAccounts, useCategories, useAccount
 import { refLabel } from '../db/refs'
 import { useIncomeCategories, useExpenseCategories } from '../db/hooks'
 import { computeBalanceTrend } from '../utils/balanceTrend'
+import { useHideBalance, maskAmount } from '../hooks/useHideBalance'
 import { syncUserDataFromSupabase } from '../db/sync'
 import { cn, Card, CardHeader, CardTitle, CardContent, Button, Badge, Progress, EmptyState, Skeleton } from '../components/ui'
 import { formatCurrency, centsToDisplay } from '../utils/currency'
@@ -11,7 +12,7 @@ import { toISODate, formatDate, toYearMonth } from '../utils/dates'
 import { startOfMonth, endOfMonth, subMonths } from 'date-fns'
 import {
   TrendingUp, TrendingDown, Wallet, Plus, ArrowRightLeft,
-  BarChart3, PieChart, Calendar,
+  BarChart3, PieChart, Calendar, Eye, EyeOff,
 } from 'lucide-react'
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart as RePieChart, Pie, Cell } from 'recharts'
 import { useNavigate } from 'react-router-dom'
@@ -30,6 +31,7 @@ export function DashboardPage() {
 
   const [selectedMonth, setSelectedMonth] = useState(toYearMonth(new Date()))
   const [isSyncing, setIsSyncing] = useState(false)
+  const { hidden, toggle: toggleHidden } = useHideBalance()
   const navigate = useNavigate()
 
   // Sync data from Supabase on mount
@@ -161,11 +163,22 @@ export function DashboardPage() {
         <Card className="min-w-0">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-sm font-medium text-muted-foreground">Total Balance</CardTitle>
-            <Wallet className="w-4 h-4 text-muted-foreground" />
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={toggleHidden}
+                aria-label={hidden ? 'Tampilkan saldo' : 'Sembunyikan saldo'}
+                aria-pressed={hidden}
+                className="p-1 rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              >
+                {hidden ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+              <Wallet className="w-4 h-4 text-muted-foreground" />
+            </div>
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-foreground font-mono truncate">
-              {formatCurrency(totalBalance, currency)}
+              {maskAmount(formatCurrency(totalBalance, currency), hidden)}
             </div>
           </CardContent>
         </Card>
@@ -177,7 +190,7 @@ export function DashboardPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-income font-mono truncate">
-              {stats ? formatCurrency(stats.income, currency) : '-$'}
+              {stats ? maskAmount(formatCurrency(stats.income, currency), hidden) : '-$'}
             </div>
             {stats && <p className="text-xs text-muted-foreground mt-1">{stats.count} transactions</p>}
           </CardContent>
@@ -190,7 +203,7 @@ export function DashboardPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-expense font-mono truncate">
-              {stats ? formatCurrency(stats.expense, currency) : '-$'}
+              {stats ? maskAmount(formatCurrency(stats.expense, currency), hidden) : '-$'}
             </div>
             {stats && <p className="text-xs text-muted-foreground mt-1">{stats.count} transactions</p>}
           </CardContent>
@@ -205,7 +218,7 @@ export function DashboardPage() {
             <div className={`text-2xl font-bold font-mono truncate ${
               stats && stats.net >= 0 ? 'text-success' : 'text-expense'
             }`}>
-              {stats ? formatCurrency(stats.net, currency) : '-$'}
+              {stats ? maskAmount(formatCurrency(stats.net, currency), hidden) : '-$'}
             </div>
           </CardContent>
         </Card>
@@ -237,7 +250,7 @@ export function DashboardPage() {
                     <YAxis
                       stroke="var(--color-muted-foreground)"
                       fontSize={12}
-                      tickFormatter={v => formatCurrency(v, currency)}
+                      tickFormatter={v => maskAmount(formatCurrency(v, currency), hidden)}
                     />
                     <Tooltip
                       contentStyle={{
@@ -246,7 +259,7 @@ export function DashboardPage() {
                         borderRadius: '8px',
                         fontSize: '12px',
                       }}
-                      formatter={value => [formatCurrency(Number(value), currency), 'Balance']}
+                      formatter={value => [maskAmount(formatCurrency(Number(value), currency), hidden), 'Balance']}
                     />
                     <Line
                       type="monotone"
@@ -301,7 +314,7 @@ export function DashboardPage() {
                         fontSize: '12px',
                       }}
                       // @ts-expect-error - recharts Formatter type is too restrictive
-                      formatter={(value: number | string | undefined) => [value ? formatCurrency(typeof value === 'number' ? value : parseFloat(value as string), currency) : '-', '']}
+                      formatter={(value: number | string | undefined) => [maskAmount(value ? formatCurrency(typeof value === 'number' ? value : parseFloat(value as string), currency) : '-', hidden), '']}
                     />
                   </RePieChart>
                 </ResponsiveContainer>
@@ -322,7 +335,7 @@ export function DashboardPage() {
                       <span className="text-foreground">{cat.name}</span>
                     </div>
                     <span className="font-mono text-muted-foreground">
-                      {formatCurrency(cat.value, currency)}
+                      {maskAmount(formatCurrency(cat.value, currency), hidden)}
                     </span>
                   </div>
                 ))}
@@ -378,7 +391,7 @@ export function DashboardPage() {
                       isIncome ? 'text-income' : tx.type === 'expense' ? 'text-expense' : 'text-foreground'
                     )}>
                       {isIncome ? '+' : tx.type === 'expense' ? '-' : ''}
-                      {centsToDisplay(tx.amount, currency)}
+                      {maskAmount(centsToDisplay(tx.amount, currency), hidden)}
                     </div>
                   </div>
                 )
