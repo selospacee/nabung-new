@@ -18,6 +18,10 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 import { useNavigate } from 'react-router-dom'
 import { ReportsSection } from './ReportsPage'
 
+const RECENT_TX_MIN = 5
+const RECENT_TX_STEP = 10
+const RECENT_TX_MAX = 100
+
 export function DashboardPage() {
   const { user: authUser } = useSupabaseAuth()
   const { user } = useCurrentUser()
@@ -32,6 +36,7 @@ export function DashboardPage() {
   const [selectedMonth, setSelectedMonth] = useState(toYearMonth(new Date()))
   const [isSyncing, setIsSyncing] = useState(false)
   const { hidden, toggle: toggleHidden } = useHideBalance()
+  const [recentLimit, setRecentLimit] = useState(RECENT_TX_MIN)
   const navigate = useNavigate()
 
   // Sync data from Supabase on mount
@@ -356,7 +361,7 @@ export function DashboardPage() {
         <CardContent>
           {transactions && transactions.length > 0 ? (
             <div className="space-y-2">
-              {transactions.slice(0, 10).map(tx => {
+              {transactions.slice(0, recentLimit).map(tx => {
                 const cat = categoriesAll?.find(c => c.id === tx.categoryId)
                 const account = accountsAll?.find(a => a.id === tx.accountId)
                 const isIncome = tx.type === 'income'
@@ -407,6 +412,24 @@ export function DashboardPage() {
                 </Button>
               }
             />
+          )}
+          {transactions && transactions.length > RECENT_TX_MIN && (
+            <div className="flex justify-center gap-2 pt-3">
+              {recentLimit < Math.min(transactions.length, RECENT_TX_MAX) && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setRecentLimit((n: number) => Math.min(n + RECENT_TX_STEP, RECENT_TX_MAX))}
+                >
+                  Tampilkan lebih banyak
+                </Button>
+              )}
+              {recentLimit > RECENT_TX_MIN && (
+                <Button variant="ghost" size="sm" onClick={() => setRecentLimit(RECENT_TX_MIN)}>
+                  Tampilkan lebih sedikit
+                </Button>
+              )}
+            </div>
           )}
         </CardContent>
       </Card>
