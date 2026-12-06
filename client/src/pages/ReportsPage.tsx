@@ -1,21 +1,24 @@
 import { useState, useMemo } from 'react'
-import { useCurrentUser, useTransactions, useCategories, useCategoriesWithDeleted, useCashiers } from '../db/hooks'
+import { useCurrentUser, useTransactions, useAccountsWithDeleted, useCategories, useCategoriesWithDeleted, useCashiers } from '../db/hooks'
 import { refLabel } from '../db/refs'
 import { cn, Card, CardHeader, CardTitle, CardContent, Button, Badge, Select, EmptyState } from '../components/ui'
 import { formatCurrency, centsToDisplay } from '../utils/currency'
 import { toISODate, formatDate } from '../utils/dates'
+import { computeDailyBalance } from '../utils/balanceTrend'
+import { useHideBalance, maskAmount } from '../hooks/useHideBalance'
 import { startOfMonth, endOfMonth, subMonths, differenceInMonths, subDays } from 'date-fns'
 import {
-  LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
+  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, PieChart, Pie, Cell, Legend,
 } from 'recharts'
-import { Download, RefreshCw, Calendar, BarChart3, PieChart as PieChartIcon, TrendingUp, TrendingDown, MapPin, Users, DollarSign } from 'lucide-react'
+import { Download, RefreshCw, Calendar, TrendingUp, TrendingDown, MapPin, Users, DollarSign } from 'lucide-react'
 import { TxnMap } from '../components/TxnMap'
 
-const CHART_TYPES = [
-  { value: 'line', label: 'Line', icon: TrendingUp },
-  { value: 'bar', label: 'Bar', icon: BarChart3 },
-  { value: 'pie', label: 'Pie', icon: PieChartIcon },
+type ChartType = 'balance' | 'pie'
+
+const CHART_TYPES: { value: ChartType; label: string }[] = [
+  { value: 'balance', label: 'Balance Over Time' },
+  { value: 'pie', label: 'Expense Category Breakdown' },
 ]
 
 const REPORT_PERIODS = [
@@ -36,59 +39,67 @@ export function ReportsSection() {
   const { user, userId } = useCurrentUser()
   const currency = user?.currency || 'IDR'
   const transactions = useTransactions(userId)
+  const accountsAll = useAccountsWithDeleted(userId)
   const categories = useCategories(userId)
   const categoriesAll = useCategoriesWithDeleted(userId)
-  const [chartType, setChartType] = useState('line')
+  const { hidden } = useHideBalance()
+  const [chartType, setChartType] = useState<ChartType>('balance')
   const [period, setPeriod] = useState('30d')
   const [customStart, setCustomStart] = useState('')
   const [customEnd, setCustomEnd] = useState('')
-  const [groupBy, setGroupBy] = useState<'day' | 'week' | 'month'>('day')
   const [mapProvider, setMapProvider] = useState<'openstreetmap' | 'google'>('openstreetmap')
+
+  // Rentang periode. start null = Semua waktu (tanpa batas awal).
+  const range = useMemo(() => {
+    const now = new Date()
+    switch (period) {
+      case '7d':
+        return { start: subDays(now, 7), end: now }
+      case '30d':
+        return { start: subDays(now, 30), end: now }
+      case '90d':
+        return { start: subDays(now, 90), end: now }
+      case '6m':
+        return { start: subMonths(now, 6), end: now }
+      case '1y':
+        return { start: subMonths(now, 12), end: now }
+      case 'all':
+        return { start: null, end: now }
+      default: // custom
+        return {
+          start: customStart ? new Date(customStart) : subMonths(now, 1),
+          end: customEnd ? new Date(customEnd) : now,
+        }
+    }
+  }, [period, customStart, customEnd])
 
   // Filter transactions by period
   const filteredTxns = useMemo(() => {
     if (!transactions) return []
-    const now = new Date()
-    let start: Date, end: Date = now
-
-    switch (period) {
-      case '7d': 
-        start = subDays(now, 7)
-        break
-      case '30d': 
-        start = subDays(now, 30)
-        break
-      case '90d': 
-        start = subDays(now, 90)
-        break
-      case '6m': 
-        start = subMonths(now, 6)
-        break
-      case '1y': 
-        start = subMonths(now, 12)
-        break
-      case 'all': 
-        start = new Date(1970, 0, 1)
-        break
-      default: // custom
-        if (customStart) {
-          start = new Date(customStart)
-        } else {
-          start = subMonths(now, 1)
-        }
-        if (customEnd) {
-          end = new Date(customEnd)
-        } else {
-          end = now
-        }
-        break
-    }
-
+    const { start, end } = range
     return transactions.filter(t => {
       const txDate = new Date(t.date)
-      return txDate >= start && txDate <= end
+      return (!start || txDate >= start) && txDate <= end
     })
-  }, [transactions, period, customStart, customEnd])
+  }, [transactions, range])
+
+  // Saldo harian: satu titik per hari dalam periode (akun sama dengan Total Balance)
+  const balanceData = useMemo(() => {
+    if (!transactions || !accountsAll) return []
+    const endIso = toISODate(range.end)
+    let startIso: string
+    if (range.start) {
+      startIso = toISODate(range.start)
+    } else {
+      // Semua waktu: mulai dari transaksi paling awal (util membatasi ke 366 hari)
+      const earliest = filteredTxns.map(t => t.date.slice(0, 10)).sort()[0]
+      startIso = earliest ?? toISODate(subDays(range.end, 29))
+    }
+    return computeDailyBalance(transactions, accountsAll.map(a => a.id), startIso, endIso)
+  }, [transactions, accountsAll, filteredTxns, range])
+
+  // Label sumbu X: tampilkan tiap n hari bila titik banyak agar tidak bertumpuk
+  const labelStep = balanceData.length > 15 ? Math.ceil(balanceData.length / 8) : 1
 
   // Located transactions (for map)
   const locatedTxns = useMemo(() => {
@@ -123,41 +134,6 @@ export function ReportsSection() {
     }
   }, [mapBounds])
 
-  // Time series data
-  const timeSeriesData = useMemo(() => {
-    if (filteredTxns.length === 0) return []
-
-    const groupKey = groupBy === 'day' ? 'day' : groupBy === 'week' ? 'week' : 'month'
-    const dataMap: Record<string, { income: number; expense: number }> = {}
-
-    for (const tx of filteredTxns) {
-      const d = new Date(tx.date + '-01')
-      let key: string
-      if (groupBy === 'day') {
-        key = tx.date
-      } else if (groupBy === 'week') {
-        const weekStart = new Date(d)
-        weekStart.setDate(d.getDate() - d.getDay())
-        key = formatDate(toISODate(weekStart), 'MMM d')
-      } else {
-        key = d.toLocaleDateString('en', { month: 'short', year: '2-digit' })
-      }
-
-      if (!dataMap[key]) dataMap[key] = { income: 0, expense: 0 }
-      if (tx.type === 'income') dataMap[key].income += tx.amount
-      else if (tx.type === 'expense') dataMap[key].expense += tx.amount
-    }
-
-    return Object.entries(dataMap)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, vals]) => ({
-        name: key,
-        income: vals.income,
-        expense: vals.expense,
-        net: vals.income - vals.expense,
-      }))
-  }, [filteredTxns, groupBy])
-
   // Category breakdown
   const categoryBreakdown = useMemo(() => {
     if (filteredTxns.length === 0) return []
@@ -174,49 +150,45 @@ export function ReportsSection() {
       .map(([catId, value]) => {
         // Termasuk kategori terhapus: nilainya tetap muncul dengan label "(kategori dihapus)".
         const cat = categoriesAll?.find(c => c.id === catId)
-        return { 
-          name: catId === 'uncategorized' ? catId : refLabel(categoriesAll, catId, 'kategori') || catId, 
-          value, 
-          color: cat?.color || '#6B7280' 
+        return {
+          name: catId === 'uncategorized' ? catId : refLabel(categoriesAll, catId, 'kategori') || catId,
+          value,
+          color: cat?.color || '#6B7280'
         }
       })
       .sort((a, b) => b.value - a.value)
   }, [filteredTxns, categoriesAll])
 
   // Summary stats
-
-    // Summary stats
-    const stats = useMemo(() => {
-      if (filteredTxns.length === 0) return { income: 0, expense: 0, net: 0, count: 0 }
-      const income = filteredTxns.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0)
-      const expense = filteredTxns.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0)
-      return { income, expense, net: income - expense, count: filteredTxns.length }
-    }, [filteredTxns])
-
+  const stats = useMemo(() => {
+    if (filteredTxns.length === 0) return { income: 0, expense: 0, net: 0, count: 0 }
+    const income = filteredTxns.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0)
+    const expense = filteredTxns.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0)
+    return { income, expense, net: income - expense, count: filteredTxns.length }
+  }, [filteredTxns])
 
   // Export CSV
-      const exportCsv = () => {
-              if (!filteredTxns.length) return
-              // Properly escape CSV fields (handles commas and quotes)
-              const escape = (val: string | number | null | undefined): string => {
-                const s = val == null ? '' : String(val)
-                const needsQuote = s.includes(',') || s.includes('"') || s.includes('\n')
-                return needsQuote ? '"' + s.replace(/"/g, '""') + '"' : s
-              }
-              const header = 'Date,Description,Category,Type,Amount,Account,Location,Latitude,Longitude\n'
-              const rows = filteredTxns.map(tx => {
-                const catName = tx.categoryId ? refLabel(categoriesAll, tx.categoryId, 'kategori') : 'Uncategorized'
-                return `${escape(tx.date)},${escape(tx.description)},${escape(catName)},${escape(tx.type)},${escape(tx.amount)},${escape(tx.accountId)},${escape(tx.location || '')},${escape(tx.latitude ?? '')},${escape(tx.longitude ?? '')}`
-              }).join('\n')
-              const blob = new Blob([header + rows], { type: 'text/csv' })
-              const url = URL.createObjectURL(blob)
-              const a = document.createElement('a')
-              a.href = url
-              a.download = `nabung-export-${toISODate(new Date())}.csv`
-              a.click()
-              URL.revokeObjectURL(url)
-            }
-
+  const exportCsv = () => {
+    if (!filteredTxns.length) return
+    // Properly escape CSV fields (handles commas and quotes)
+    const escape = (val: string | number | null | undefined): string => {
+      const s = val == null ? '' : String(val)
+      const needsQuote = s.includes(',') || s.includes('"') || s.includes('\n')
+      return needsQuote ? '"' + s.replace(/"/g, '""') + '"' : s
+    }
+    const header = 'Date,Description,Category,Type,Amount,Account,Location,Latitude,Longitude\n'
+    const rows = filteredTxns.map(tx => {
+      const catName = tx.categoryId ? refLabel(categoriesAll, tx.categoryId, 'kategori') : 'Uncategorized'
+      return `${escape(tx.date)},${escape(tx.description)},${escape(catName)},${escape(tx.type)},${escape(tx.amount)},${escape(tx.accountId)},${escape(tx.location || '')},${escape(tx.latitude ?? '')},${escape(tx.longitude ?? '')}`
+    }).join('\n')
+    const blob = new Blob([header + rows], { type: 'text/csv' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `nabung-export-${toISODate(new Date())}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
 
   return (
     <div className="space-y-6">
@@ -234,21 +206,10 @@ export function ReportsSection() {
         </Select>
 
         <Select
-          label="Group by"
-          value={groupBy}
-          onChange={e => setGroupBy(e.target.value as any)}
-          className="w-32"
-        >
-          <option value="day">Daily</option>
-          <option value="week">Weekly</option>
-          <option value="month">Monthly</option>
-        </Select>
-
-        <Select
           label="Chart"
           value={chartType}
-          onChange={e => setChartType(e.target.value as any)}
-          className="w-28"
+          onChange={e => setChartType(e.target.value as ChartType)}
+          className="w-64"
         >
           {CHART_TYPES.map(c => (
             <option key={c.value} value={c.value}>{c.label}</option>
@@ -256,10 +217,10 @@ export function ReportsSection() {
         </Select>
 
         <div className="ml-auto flex gap-2">
-                  <Button variant="outline" size="sm" onClick={exportCsv} disabled={!filteredTxns.length}>
-                    <Download className="w-4 h-4 mr-1" /> Export CSV
-                  </Button>
-                </div>
+          <Button variant="outline" size="sm" onClick={exportCsv} disabled={!filteredTxns.length}>
+            <Download className="w-4 h-4 mr-1" /> Export CSV
+          </Button>
+        </div>
       </div>
 
       {/* Summary cards */}
@@ -285,7 +246,7 @@ export function ReportsSection() {
               <span>Income</span>
             </div>
             <p className="text-xl font-bold text-income font-mono mt-0.5">
-              {formatCurrency(stats.income, currency)}
+              {maskAmount(formatCurrency(stats.income, currency), hidden)}
             </p>
           </CardContent>
         </Card>
@@ -296,13 +257,13 @@ export function ReportsSection() {
               <span>Expense</span>
             </div>
             <p className="text-xl font-bold text-expense font-mono mt-0.5">
-              {formatCurrency(stats.expense, currency)}
+              {maskAmount(formatCurrency(stats.expense, currency), hidden)}
             </p>
           </CardContent>
         </Card>
       </div>
 
-            {/* Map Section */}
+      {/* Map Section */}
       <Card className="mb-4">
         <CardHeader>
           <div className="flex items-center justify-between">
@@ -339,6 +300,7 @@ export function ReportsSection() {
                   bounds={mapViewBounds}
                   mapProvider={mapProvider}
                   currency={currency}
+                  hidden={hidden}
                 />
               ) : (
                 // Fallback if bounds calculation failed
@@ -361,9 +323,7 @@ export function ReportsSection() {
       <Card>
         <CardHeader>
           <CardTitle className="text-base">
-            {chartType === 'line' && 'Income vs Expense Over Time'}
-            {chartType === 'bar' && 'Income vs Expense by Period'}
-            {chartType === 'pie' && 'Expense Category Breakdown'}
+            {chartType === 'balance' ? 'Balance Over Time' : 'Expense Category Breakdown'}
           </CardTitle>
         </CardHeader>
         <CardContent>
@@ -387,7 +347,7 @@ export function ReportsSection() {
                     </Pie>
                     <Tooltip
                     // @ts-expect-error - recharts Formatter type is too restrictive
-                    formatter={(v: number | string | undefined) => [v ? formatCurrency(typeof v === 'number' ? v : parseFloat(v as string), currency) : '-', 'Amount']} />
+                    formatter={(v: number | string | undefined) => [maskAmount(v ? formatCurrency(typeof v === 'number' ? v : parseFloat(v as string), currency) : '-', hidden), 'Amount']} />
                     <Legend />
                   </PieChart>
                 </ResponsiveContainer>
@@ -398,36 +358,42 @@ export function ReportsSection() {
               </div>
             )
           ) : (
-            timeSeriesData.length > 0 ? (
+            balanceData.length > 0 ? (
               <div className="h-[300px]">
                 <ResponsiveContainer width="100%" height="100%">
-                  {chartType === 'line' ? (
-                    <LineChart data={timeSeriesData}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
-                      <XAxis dataKey="name" stroke="var(--color-muted-foreground)" fontSize={11} />
-                      <YAxis stroke="var(--color-muted-foreground)" fontSize={11} tickFormatter={v => formatCurrency(v, currency)} />
-                      <Tooltip
-                        contentStyle={{ background: 'var(--color-card)', border: '1px solid var(--color-border)', borderRadius: '8px', fontSize: '12px' }}
-                        // @ts-expect-error - recharts Formatter type is too restrictive
-                        formatter={(v: number | string | undefined) => [v ? formatCurrency(typeof v === 'number' ? v : parseFloat(v as string), currency) : '-', '']}
-                      />
-                      <Line type="monotone" dataKey="income" stroke="var(--color-income)" strokeWidth={2} dot={false} name="Income" />
-                      <Line type="monotone" dataKey="expense" stroke="var(--color-expense)" strokeWidth={2} dot={false} name="Expense" />
-                    </LineChart>
-                  ) : (
-                    <BarChart data={timeSeriesData} barGap={4}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
-                      <XAxis dataKey="name" stroke="var(--color-muted-foreground)" fontSize={11} />
-                      <YAxis stroke="var(--color-muted-foreground)" fontSize={11} tickFormatter={v => formatCurrency(v, currency)} />
-                      <Tooltip
-                        contentStyle={{ background: 'var(--color-card)', border: '1px solid var(--color-border)', borderRadius: '8px', fontSize: '12px' }}
-                        // @ts-expect-error - recharts Formatter type is too restrictive
-                        formatter={(v: number | string | undefined) => [v ? formatCurrency(typeof v === 'number' ? v : parseFloat(v as string), currency) : '-', '']}
-                      />
-                      <Bar dataKey="income" fill="var(--color-income)" radius={[4, 4, 0, 0]} name="Income" />
-                      <Bar dataKey="expense" fill="var(--color-expense)" radius={[4, 4, 0, 0]} name="Expense" />
-                    </BarChart>
-                  )}
+                  <LineChart data={balanceData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
+                    <XAxis
+                      dataKey="date"
+                      tickFormatter={d => formatDate(String(d), 'd MMM')}
+                      interval={labelStep - 1}
+                      stroke="var(--color-muted-foreground)"
+                      fontSize={11}
+                    />
+                    <YAxis
+                      stroke="var(--color-muted-foreground)"
+                      fontSize={11}
+                      tickFormatter={v => maskAmount(formatCurrency(v, currency), hidden)}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        background: 'var(--color-card)',
+                        border: '1px solid var(--color-border)',
+                        borderRadius: '8px',
+                        fontSize: '12px',
+                      }}
+                      labelFormatter={label => formatDate(String(label), 'EEEE, d MMMM yyyy')}
+                      formatter={value => [maskAmount(formatCurrency(Number(value), currency), hidden), 'Balance']}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="balance"
+                      stroke="var(--color-primary)"
+                      strokeWidth={2}
+                      dot={balanceData.length > 15 ? false : { r: 3 }}
+                      name="Balance"
+                    />
+                  </LineChart>
                 </ResponsiveContainer>
               </div>
             ) : (
