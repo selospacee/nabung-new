@@ -1,8 +1,10 @@
 import { useMemo, useState, useEffect } from 'react'
 import { useSupabaseAuth } from '../auth/SupabaseAuthContext'
-import { useCurrentUser, useTransactions, useAccounts, useCategories, useAccountsWithDeleted, useCategoriesWithDeleted, useDefaultAccount, useAccountBalances, computeMonthlyStats, computeMonthlyTrend } from '../db/hooks'
+import { useCurrentUser, useTransactions, useAccounts, useCategories, useAccountsWithDeleted, useCategoriesWithDeleted, useDefaultAccount, useAccountBalances, computeMonthlyStats } from '../db/hooks'
 import { refLabel } from '../db/refs'
 import { useIncomeCategories, useExpenseCategories } from '../db/hooks'
+import { computeBalanceTrend } from '../utils/balanceTrend'
+import { useHideBalance, maskAmount } from '../hooks/useHideBalance'
 import { syncUserDataFromSupabase } from '../db/sync'
 import { cn, Card, CardHeader, CardTitle, CardContent, Button, Badge, Progress, EmptyState, Skeleton } from '../components/ui'
 import { formatCurrency, centsToDisplay } from '../utils/currency'
@@ -10,11 +12,15 @@ import { toISODate, formatDate, toYearMonth } from '../utils/dates'
 import { startOfMonth, endOfMonth, subMonths } from 'date-fns'
 import {
   TrendingUp, TrendingDown, Wallet, Plus, ArrowRightLeft,
-  BarChart3, PieChart, Calendar,
+  BarChart3, PieChart, Calendar, Eye, EyeOff,
 } from 'lucide-react'
-import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart as RePieChart, Pie, Cell } from 'recharts'
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart as RePieChart, Pie, Cell } from 'recharts'
 import { useNavigate } from 'react-router-dom'
 import { ReportsSection } from './ReportsPage'
+
+const RECENT_TX_MIN = 5
+const RECENT_TX_STEP = 10
+const RECENT_TX_MAX = 100
 
 export function DashboardPage() {
   const { user: authUser } = useSupabaseAuth()
@@ -29,6 +35,8 @@ export function DashboardPage() {
 
   const [selectedMonth, setSelectedMonth] = useState(toYearMonth(new Date()))
   const [isSyncing, setIsSyncing] = useState(false)
+  const { hidden, toggle: toggleHidden } = useHideBalance()
+  const [recentLimit, setRecentLimit] = useState(RECENT_TX_MIN)
   const navigate = useNavigate()
 
   // Sync data from Supabase on mount
@@ -67,10 +75,11 @@ export function DashboardPage() {
     return computeMonthlyStats(transactions, selectedMonth)
   }, [transactions, selectedMonth])
 
-  const trend = useMemo(() => {
-    if (!allTransactions) return []
-    return computeMonthlyTrend(allTransactions, 6)
-  }, [allTransactions])
+  // Saldo total akhir tiap bulan (6 bulan terakhir); akun yang sama dengan Total Balance.
+  const balanceTrend = useMemo(() => {
+    if (!allTransactions || !accountsAll) return []
+    return computeBalanceTrend(allTransactions, accountsAll.map((a: { id: string }) => a.id), 6, new Date())
+  }, [allTransactions, accountsAll])
 
   const categoryData = useMemo(() => {
     if (!stats || !categoriesAll) return []
@@ -159,11 +168,22 @@ export function DashboardPage() {
         <Card className="min-w-0">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-sm font-medium text-muted-foreground">Total Balance</CardTitle>
-            <Wallet className="w-4 h-4 text-muted-foreground" />
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={toggleHidden}
+                aria-label={hidden ? 'Tampilkan saldo' : 'Sembunyikan saldo'}
+                aria-pressed={hidden}
+                className="p-1 rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              >
+                {hidden ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+              <Wallet className="w-4 h-4 text-muted-foreground" />
+            </div>
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-foreground font-mono truncate">
-              {formatCurrency(totalBalance, currency)}
+              {maskAmount(formatCurrency(totalBalance, currency), hidden)}
             </div>
           </CardContent>
         </Card>
@@ -175,7 +195,7 @@ export function DashboardPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-income font-mono truncate">
-              {stats ? formatCurrency(stats.income, currency) : '-$'}
+              {stats ? maskAmount(formatCurrency(stats.income, currency), hidden) : '-$'}
             </div>
             {stats && <p className="text-xs text-muted-foreground mt-1">{stats.count} transactions</p>}
           </CardContent>
@@ -188,7 +208,7 @@ export function DashboardPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-expense font-mono truncate">
-              {stats ? formatCurrency(stats.expense, currency) : '-$'}
+              {stats ? maskAmount(formatCurrency(stats.expense, currency), hidden) : '-$'}
             </div>
             {stats && <p className="text-xs text-muted-foreground mt-1">{stats.count} transactions</p>}
           </CardContent>
@@ -203,7 +223,7 @@ export function DashboardPage() {
             <div className={`text-2xl font-bold font-mono truncate ${
               stats && stats.net >= 0 ? 'text-success' : 'text-expense'
             }`}>
-              {stats ? formatCurrency(stats.net, currency) : '-$'}
+              {stats ? maskAmount(formatCurrency(stats.net, currency), hidden) : '-$'}
             </div>
           </CardContent>
         </Card>
@@ -211,17 +231,17 @@ export function DashboardPage() {
 
       {/* Charts row */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Income vs Expense bar chart */}
+        {/* Balance over time (saldo total akhir bulan) */}
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Income vs Expense</CardTitle>
+            <CardTitle className="text-base">Balance Over Time</CardTitle>
             <p className="text-xs text-muted-foreground mt-1">Last 6 months</p>
           </CardHeader>
           <CardContent>
-            {trend.length > 0 ? (
+            {balanceTrend.length > 0 ? (
               <div className="h-[240px]">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={trend} barGap={4}>
+                  <LineChart data={balanceTrend}>
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
                     <XAxis
                       dataKey="month"
@@ -235,7 +255,7 @@ export function DashboardPage() {
                     <YAxis
                       stroke="var(--color-muted-foreground)"
                       fontSize={12}
-                      tickFormatter={v => formatCurrency(v, currency)}
+                      tickFormatter={v => maskAmount(formatCurrency(v, currency), hidden)}
                     />
                     <Tooltip
                       contentStyle={{
@@ -244,12 +264,17 @@ export function DashboardPage() {
                         borderRadius: '8px',
                         fontSize: '12px',
                       }}
-                      // @ts-expect-error - recharts Formatter type is too restrictive
-                      formatter={(value: number | string | undefined) => [value ? formatCurrency(typeof value === 'number' ? value : parseFloat(value as string), currency) : '-', '']}
+                      formatter={value => [maskAmount(formatCurrency(Number(value), currency), hidden), 'Balance']}
                     />
-                    <Bar dataKey="income" fill="var(--color-income)" radius={[4, 4, 0, 0]} name="Income" />
-                    <Bar dataKey="expense" fill="var(--color-expense)" radius={[4, 4, 0, 0]} name="Expense" />
-                  </BarChart>
+                    <Line
+                      type="monotone"
+                      dataKey="balance"
+                      stroke="var(--color-primary)"
+                      strokeWidth={2}
+                      dot={false}
+                      name="Balance"
+                    />
+                  </LineChart>
                 </ResponsiveContainer>
               </div>
             ) : (
@@ -294,7 +319,7 @@ export function DashboardPage() {
                         fontSize: '12px',
                       }}
                       // @ts-expect-error - recharts Formatter type is too restrictive
-                      formatter={(value: number | string | undefined) => [value ? formatCurrency(typeof value === 'number' ? value : parseFloat(value as string), currency) : '-', '']}
+                      formatter={(value: number | string | undefined) => [maskAmount(value ? formatCurrency(typeof value === 'number' ? value : parseFloat(value as string), currency) : '-', hidden), '']}
                     />
                   </RePieChart>
                 </ResponsiveContainer>
@@ -315,7 +340,7 @@ export function DashboardPage() {
                       <span className="text-foreground">{cat.name}</span>
                     </div>
                     <span className="font-mono text-muted-foreground">
-                      {formatCurrency(cat.value, currency)}
+                      {maskAmount(formatCurrency(cat.value, currency), hidden)}
                     </span>
                   </div>
                 ))}
@@ -336,7 +361,7 @@ export function DashboardPage() {
         <CardContent>
           {transactions && transactions.length > 0 ? (
             <div className="space-y-2">
-              {transactions.slice(0, 10).map(tx => {
+              {transactions.slice(0, recentLimit).map(tx => {
                 const cat = categoriesAll?.find(c => c.id === tx.categoryId)
                 const account = accountsAll?.find(a => a.id === tx.accountId)
                 const isIncome = tx.type === 'income'
@@ -371,7 +396,7 @@ export function DashboardPage() {
                       isIncome ? 'text-income' : tx.type === 'expense' ? 'text-expense' : 'text-foreground'
                     )}>
                       {isIncome ? '+' : tx.type === 'expense' ? '-' : ''}
-                      {centsToDisplay(tx.amount, currency)}
+                      {maskAmount(centsToDisplay(tx.amount, currency), hidden)}
                     </div>
                   </div>
                 )
@@ -387,6 +412,24 @@ export function DashboardPage() {
                 </Button>
               }
             />
+          )}
+          {transactions && transactions.length > RECENT_TX_MIN && (
+            <div className="flex justify-center gap-2 pt-3">
+              {recentLimit < Math.min(transactions.length, RECENT_TX_MAX) && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setRecentLimit((n: number) => Math.min(n + RECENT_TX_STEP, RECENT_TX_MAX))}
+                >
+                  Tampilkan lebih banyak
+                </Button>
+              )}
+              {recentLimit > RECENT_TX_MIN && (
+                <Button variant="ghost" size="sm" onClick={() => setRecentLimit(RECENT_TX_MIN)}>
+                  Tampilkan lebih sedikit
+                </Button>
+              )}
+            </div>
           )}
         </CardContent>
       </Card>
